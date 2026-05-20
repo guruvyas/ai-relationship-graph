@@ -1,0 +1,17 @@
+# Environment
+.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# Output (generated files)
+output/
+
+# OS
+.DS_Store
