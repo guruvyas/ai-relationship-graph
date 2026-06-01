@@ -103,3 +103,24 @@ CREATE TABLE IF NOT EXISTS relationship_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_relationship_id   ON relationship_events (relationship_id);
+
+-- Trump statement mentions table
+CREATE TABLE IF NOT EXISTS trump_mentions (
+    mention_id          SERIAL PRIMARY KEY,
+    evidence_id         INTEGER REFERENCES evidence_sources(evidence_id),
+    company_id          INTEGER REFERENCES companies(company_id),
+    company_name_raw    TEXT NOT NULL,
+    ticker_mentioned    TEXT,
+    sentiment           TEXT,   -- positive / negative / neutral / threat / warning / praise
+    impact_type         TEXT,   -- tariff / deal / praise / ban / investigation / contract / criticism / executive_order
+    ai_related          BOOLEAN DEFAULT false,
+    statement_date      DATE,
+    headline            TEXT,
+    key_quote           TEXT,
+    impact_summary      TEXT,
+    created_at          TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_trump_mentions_company   ON trump_mentions(company_id);
+CREATE INDEX IF NOT EXISTS idx_trump_mentions_date      ON trump_mentions(statement_date);
+CREATE INDEX IF NOT EXISTS idx_trump_mentions_sentiment ON trump_mentions(sentiment);

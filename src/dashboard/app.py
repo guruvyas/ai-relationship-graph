@@ -18,6 +18,30 @@ st.set_page_config(
     layout="wide",
 )
 
+SENTIMENT_EMOJI = {
+    "positive":  "🟢",
+    "praise":    "🌟",
+    "neutral":   "⚪",
+    "warning":   "🟡",
+    "negative":  "🔴",
+    "threat":    "🚨",
+}
+IMPACT_EMOJI = {
+    "tariff":           "💰",
+    "deal":             "🤝",
+    "praise":           "👍",
+    "ban":              "🚫",
+    "investigation":    "🔍",
+    "contract":         "📄",
+    "criticism":        "👎",
+    "executive_order":  "📜",
+    "investment":       "📈",
+    "sanction":         "⛔",
+    "trade_war":        "⚔️",
+    "policy":           "🏛️",
+    "other":            "📌",
+}
+
 # ── DB helpers ────────────────────────────────────────────────────────────────
 
 @st.cache_resource(show_spinner=False)
@@ -99,6 +123,32 @@ def load_evidence():
 
 
 @st.cache_data(ttl=120, show_spinner=False)
+def load_trump_mentions():
+    conn = _db_conn()
+    sql = """
+    SELECT
+        tm.mention_id,
+        tm.statement_date,
+        tm.company_name_raw,
+        COALESCE(tm.ticker_mentioned, c.ticker) AS ticker,
+        tm.sentiment,
+        tm.impact_type,
+        tm.ai_related,
+        tm.headline,
+        tm.key_quote,
+        tm.impact_summary,
+        es.source_url
+    FROM trump_mentions tm
+    LEFT JOIN companies c ON c.company_id = tm.company_id
+    LEFT JOIN evidence_sources es ON es.evidence_id = tm.evidence_id
+    ORDER BY tm.statement_date DESC NULLS LAST, tm.mention_id DESC;
+    """
+    with get_cursor(conn) as cur:
+        cur.execute(sql)
+        return pd.DataFrame([dict(r) for r in cur.fetchall()])
+
+
+@st.cache_data(ttl=120, show_spinner=False)
 def build_graph_html() -> tuple[str, dict]:
     """Build the pyvis HTML string and graph stats. Cached for 2 minutes."""
     conn = _db_conn()
@@ -120,8 +170,8 @@ def build_graph_html() -> tuple[str, dict]:
 st.title("AI Relationship Graph")
 st.caption("End-to-end pipeline: SEC EDGAR → Claude extraction → relationship graph")
 
-tab_companies, tab_relationships, tab_graph, tab_evidence = st.tabs(
-    ["Companies", "Relationships", "Graph", "Evidence"]
+tab_companies, tab_relationships, tab_graph, tab_evidence, tab_trump = st.tabs(
+    ["Companies", "Relationships", "Graph", "Evidence", "🇺🇸 Trump Watch"]
 )
 
 # ── Tab 1: Companies ──────────────────────────────────────────────────────────
@@ -266,3 +316,106 @@ with tab_evidence:
                         st.markdown(f"- [{row['source_title']}]({row['source_url']})")
     except Exception as exc:
         st.error(f"Database error: {exc}")
+
+# ── Tab 5: Trump Watch ────────────────────────────────────────────────────────
+with tab_trump:
+    st.subheader("🇺🇸 Trump Watch — Daily Company Intelligence")
+    st.caption("Tracks every public company Trump mentions in news, statements, and policies. Updated each pipeline run.")
+
+    if st.button("🔄 Refresh Trump data"):
+        load_trump_mentions.clear()
+        st.rerun()
+
+    try:
+        df_trump = load_trump_mentions()
+
+        if df_trump.empty:
+            st.info("No Trump mentions yet. Run the pipeline to collect data: `make pipeline`")
+        else:
+            # ── Summary metrics ───────────────────────────────────────────────
+            col1, col2, col3, col4 = st.columns(4)
+            col1.metric("Total Mentions",    len(df_trump))
+            col2.metric("Companies Tracked", df_trump["company_name_raw"].nunique())
+            col3.metric("Negative / Threat",
+                        int((df_trump["sentiment"].isin(["negative","threat","warning"])).sum()))
+            col4.metric("AI Related",
+                        int(df_trump["ai_related"].fillna(False).sum()))
+
+            st.divider()
+
+            # ── Filters ───────────────────────────────────────────────────────
+            col1, col2, col3 = st.columns(3)
+            sentiments = ["All"] + sorted(df_trump["sentiment"].dropna().unique().tolist())
+            impacts    = ["All"] + sorted(df_trump["impact_type"].dropna().unique().tolist())
+            companies  = ["All"] + sorted(df_trump["company_name_raw"].dropna().unique().tolist())
+
+            sel_sentiment = col1.selectbox("Sentiment", sentiments)
+            sel_impact    = col2.selectbox("Impact type", impacts)
+            sel_company   = col3.selectbox("Company", companies)
+
+            mask = pd.Series([True] * len(df_trump))
+            if sel_sentiment != "All": mask &= df_trump["sentiment"]    == sel_sentiment
+            if sel_impact    != "All": mask &= df_trump["impact_type"]  == sel_impact
+            if sel_company   != "All": mask &= df_trump["company_name_raw"] == sel_company
+            df_filtered = df_trump[mask].copy()
+
+            # ── Charts ────────────────────────────────────────────────────────
+            col_left, col_right = st.columns(2)
+
+            with col_left:
+                st.markdown("**Most mentioned companies**")
+                top_companies = (
+                    df_filtered["company_name_raw"]
+                    .value_counts()
+                    .head(15)
+                    .reset_index()
+                )
+                top_companies.columns = ["Company", "Mentions"]
+                st.bar_chart(top_companies.set_index("Company"))
+
+            with col_right:
+                st.markdown("**Sentiment breakdown**")
+                sentiment_counts = (
+                    df_filtered["sentiment"]
+                    .value_counts()
+                    .reset_index()
+                )
+                sentiment_counts.columns = ["Sentiment", "Count"]
+                st.bar_chart(sentiment_counts.set_index("Sentiment"))
+
+            st.divider()
+
+            # ── Daily cards ───────────────────────────────────────────────────
+            st.markdown(f"**{len(df_filtered)} mentions** — most recent first")
+
+            for _, row in df_filtered.head(100).iterrows():
+                sent_emoji   = SENTIMENT_EMOJI.get(row.get("sentiment", "neutral"), "⚪")
+                impact_emoji = IMPACT_EMOJI.get(row.get("impact_type",  "other"),   "📌")
+                date_str     = str(row.get("statement_date") or "Unknown date")
+                company      = row.get("company_name_raw", "Unknown")
+                ticker       = f" ({row['ticker']})" if row.get("ticker") else ""
+                headline     = row.get("headline") or ""
+                quote        = row.get("key_quote") or ""
+                summary      = row.get("impact_summary") or ""
+                url          = row.get("source_url") or ""
+
+                with st.container(border=True):
+                    h_col, d_col = st.columns([4, 1])
+                    h_col.markdown(
+                        f"{sent_emoji} **{company}{ticker}** &nbsp;|&nbsp; "
+                        f"{impact_emoji} `{row.get('impact_type','other').upper()}`"
+                        + (" &nbsp;🤖" if row.get("ai_related") else "")
+                    )
+                    d_col.caption(date_str)
+
+                    if headline:
+                        st.markdown(f"📰 *{headline[:120]}*")
+                    if quote:
+                        st.markdown(f"> {quote}")
+                    if summary:
+                        st.markdown(summary)
+                    if url:
+                        st.markdown(f"[Read article →]({url})")
+
+    except Exception as exc:
+        st.error(f"Error loading Trump data: {exc}")

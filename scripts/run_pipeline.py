@@ -19,7 +19,9 @@ from src.universe.seed import seed_companies
 from src.evidence.sec_collector import collect_evidence_for_company
 from src.evidence.news_collector import collect_news_for_company
 from src.evidence.xbrl_collector import collect_xbrl_for_company
+from src.evidence.trump_collector import collect_trump_statements
 from src.extraction.extractor import extract_and_save_for_company
+from src.extraction.trump_extractor import run_trump_extraction
 from src.validation.validator import promote_candidates
 from src.graph.graph_builder import build_graph, get_graph_stats, export_pyvis_html
 
@@ -132,6 +134,12 @@ def run_pipeline(args):
         cur.execute("SELECT COUNT(*) AS n FROM relationship_candidates WHERE candidate_status = 'candidate'")
         pending = cur.fetchone()["n"]
     print(f"  [pipeline] {pending} candidates pending validation")
+
+    # ── Step 4b: Trump Watch ──────────────────────────────────────────────────
+    banner("Step 4b: Trump Watch — collect & extract company mentions")
+    trump_evidence_ids = collect_trump_statements(conn)
+    trump_mentions = run_trump_extraction(trump_evidence_ids, conn)
+    print(f"  [pipeline] Trump: {len(trump_evidence_ids)} articles → {trump_mentions} company mentions extracted")
 
     # ── Step 5: Promote candidates ────────────────────────────────────────────
     banner("Step 5: Promote candidates → approved_relationships")
